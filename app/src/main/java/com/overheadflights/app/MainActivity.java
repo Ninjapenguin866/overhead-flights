@@ -123,6 +123,7 @@ public class MainActivity extends Activity {
         }
     }
 
+
     private void searchAircraft(Location location) {
         executor.execute(() -> {
             HttpURLConnection connection = null;
@@ -141,14 +142,14 @@ public class MainActivity extends Activity {
                 connection.setConnectTimeout(15000);
                 connection.setReadTimeout(15000);
 
-                int responseCode = connection.getResponseCode();
-                if (responseCode != 200) {
-                    throw new Exception("Aircraft service returned HTTP " + responseCode);
+                if (connection.getResponseCode() != 200) {
+                    throw new Exception("Aircraft service unavailable");
                 }
 
-                java.io.InputStream input = connection.getInputStream();
-                java.util.Scanner scanner = new java.util.Scanner(input)
-                    .useDelimiter("\\A");
+                java.util.Scanner scanner = new java.util.Scanner(
+                    connection.getInputStream()
+                ).useDelimiter("\\A");
+
                 String response = scanner.hasNext() ? scanner.next() : "";
                 scanner.close();
 
@@ -156,6 +157,7 @@ public class MainActivity extends Activity {
                 JSONArray aircraft = data.optJSONArray("ac");
 
                 ArrayList<JSONObject> overhead = new ArrayList<>();
+                ArrayList<JSONObject> nearby = new ArrayList<>();
 
                 if (aircraft != null) {
                     for (int i = 0; i < aircraft.length(); i++) {
@@ -170,36 +172,45 @@ public class MainActivity extends Activity {
                             continue;
                         }
 
-                        double lat = plane.getDouble("lat");
-                        double lon = plane.getDouble("lon");
                         float[] results = new float[1];
 
                         Location.distanceBetween(
                             location.getLatitude(),
                             location.getLongitude(),
-                            lat,
-                            lon,
+                            plane.getDouble("lat"),
+                            plane.getDouble("lon"),
                             results
                         );
 
                         double distanceKm = results[0] / 1000.0;
 
-                        if (distanceKm <= OVERHEAD_RADIUS_KM) {
+                        if (distanceKm <= 30.0) {
                             plane.put("distance_km", distanceKm);
-                            overhead.add(plane);
+
+                            if (distanceKm <= 3.0) {
+                                overhead.add(plane);
+                            } else {
+                                nearby.add(plane);
+                            }
                         }
                     }
                 }
 
-                Collections.sort(overhead, Comparator.comparingDouble(
-                    p -> p.optDouble("distance_km", 999)
-                ));
+                Comparator<JSONObject> byDistance =
+                    Comparator.comparingDouble(
+                        p -> p.optDouble("distance_km", 999)
+                    );
 
-                handler.post(() -> displayAircraft(overhead));
+                Collections.sort(overhead, byDistance);
+                Collections.sort(nearby, byDistance);
+
+                handler.post(() -> displayAircraft(overhead, nearby));
 
             } catch (Exception e) {
                 handler.post(() ->
-                    status.setText("Could not retrieve aircraft data: " + e.getMessage())
+                    status.setText(
+                        "Could not retrieve aircraft data: " + e.getMessage()
+                    )
                 );
             } finally {
                 if (connection != null) {
@@ -209,20 +220,38 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void displayAircraft(ArrayList<JSONObject> planes) {
+    private void displayAircraft(
+            ArrayList<JSONObject> overhead,
+            ArrayList<JSONObject> nearby) {
+
         aircraftList.removeAllViews();
 
         status.setText(
-            "Search area: 30 km\nShowing aircraft within 3 km of you\n\n"
-            + planes.size() + " aircraft currently detected overhead"
+            "Search area: 30 km\\nRefreshing every 3 minutes\\n\\n"
+            + overhead.size() + " overhead | "
+            + nearby.size() + " nearby"
         );
+
+        addAircraftSection("OVERHEAD — WITHIN 3 KM", overhead);
+        addAircraftSection("NEARBY — 3 TO 30 KM", nearby);
+    }
+
+    private void addAircraftSection(
+            String heading, ArrayList<JSONObject> planes) {
+
+        TextView section = new TextView(this);
+        section.setText(heading);
+        section.setTextSize(18);
+        section.setTextColor(Color.rgb(25, 45, 70));
+        section.setPadding(0, 20, 0, 12);
+        aircraftList.addView(section);
 
         if (planes.isEmpty()) {
             TextView empty = new TextView(this);
-            empty.setText("No aircraft currently detected overhead.");
-            empty.setTextSize(16);
+            empty.setText("No aircraft detected in this section.");
+            empty.setTextSize(15);
             empty.setTextColor(Color.DKGRAY);
-            empty.setPadding(0, 20, 0, 0);
+            empty.setPadding(0, 8, 0, 12);
             aircraftList.addView(empty);
             return;
         }
@@ -236,24 +265,20 @@ public class MainActivity extends Activity {
             String type = plane.optString("t", "Unknown type");
             String altitude = plane.optString("alt_baro", "Unknown");
             String speed = plane.optString("gs", "Unknown");
-            String distance = String.format(
-                Locale.US, "%.1f km away",
-                plane.optDouble("distance_km", 0)
-            );
 
-            if (!"Unknown".equals(altitude)) {
-                altitude += " ft";
-            }
-            if (!"Unknown".equals(speed)) {
-                speed += " knots";
-            }
+            if (!"Unknown".equals(altitude)) altitude += " ft";
+            if (!"Unknown".equals(speed)) speed += " knots";
 
             TextView card = new TextView(this);
             card.setText(
-                callsign + "\n" + type + "\n"
-                + distance + "\nAltitude: " + altitude
-                + "\nSpeed: " + speed
+                callsign + "\\n" + type
+                + "\\nDistance: "
+                + String.format(Locale.US, "%.1f km",
+                    plane.optDouble("distance_km", 0))
+                + "\\nAltitude: " + altitude
+                + "\\nSpeed: " + speed
             );
+
             card.setTextSize(16);
             card.setTextColor(Color.rgb(25, 45, 70));
             card.setPadding(18, 18, 18, 18);
@@ -264,7 +289,8 @@ public class MainActivity extends Activity {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 );
-            params.setMargins(0, 0, 0, 16);
+
+            params.setMargins(0, 0, 0, 12);
             aircraftList.addView(card, params);
         }
     }
